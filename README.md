@@ -13,7 +13,7 @@ Before building `KoNuSeg`, ensure your system meets the following software and l
 
 * **Compiler**: GCC / G++ version **11** or higher (must support `C++17` and OpenMP).
 * **Dependencies**:
-  * [btllib](https://github.com/bcgsc/btllib): Library for bioinformatics data structures (Bloom filters, sequence parsing, etc.). This library is included in this repository (version 1.4.9). 
+  * [btllib](https://github.com/bcgsc/btllib): Library for bioinformatics data structures (Bloom filters, sequence parsing, etc.). This library is included in this repository (version 1.8.0). 
 ---
 
 ## Installation
