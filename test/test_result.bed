@@ -1,0 +1,6 @@
+# k: 32 coverage depth: 1 seg_min: 64 gap_len: 32 count_threshold: 0.5
+seq1_1_cn	0	304	1
+seq2_1_cn	0	220	2
+seq2_2_cn	0	220	2
+seq3_1_cn	0	796	3
+seq3_2_cn	0	796	3

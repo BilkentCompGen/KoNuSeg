@@ -5,7 +5,6 @@
 SBF *populateBF(SEQLIST *assembly, string seed1, ulong a_num, double fpr, uint kMerSize)
 {
 
-	uint s_pos = 0;
 
 	// Calculate the optimal size (m)
 	size_t bfSize = static_cast<size_t>((-1) * (a_num * log(fpr)) / (log(2) * log(2)));
@@ -23,7 +22,11 @@ SBF *populateBF(SEQLIST *assembly, string seed1, ulong a_num, double fpr, uint k
 	cout << "\t\t\t[i] >----------------------------------------" << endl;
 
 	// Create the SBF using the calculated optHashFunctions
-	SBF *seed_bf = new SBF(bfSize, seed1.size(), {seed1}, optHashFunctions);
+	
+	//SBF *seed_bf = new SBF(bfSize, seed1.size(), {seed1}, optHashFunctions);
+
+	size_t bfBytes = (bfSize + 7) / 8;                       // bits -> bytes
+	SBF *seed_bf = new SBF(bfBytes, seed1.size(), {seed1}, optHashFunctions);
 
 	// Populate Bloom filter
 	cout << "\t\t\t[i] >----------------------------------------" << endl;
@@ -42,7 +45,6 @@ SBF *populateBF(SEQLIST *assembly, string seed1, ulong a_num, double fpr, uint k
 			for (j = 0; j <= assembly->at(idx).data.size() - kMerSize; j++)
 			{
 				seed_bf->insert(assembly->at(idx).data.substr(j, kMerSize));				
-				s_pos = j + kMerSize;
 				k_assembly = k_assembly + 1;
 			}
 		}

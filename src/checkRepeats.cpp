@@ -18,8 +18,10 @@ bool copyNumberInsideThreshold(float cn, float med, float th)
 }
 
 // Create unmerged segments
+//void createSegments(
+//	CONTIGLIST *Contigs, ofstream* wout, uint k_len, uint min_seg_len, float count_threshold)	
 void createSegments(
-	CONTIGLIST *Contigs, ofstream* wout, uint k_len, uint min_seg_len, uint count_threshold)	
+	CONTIGLIST *Contigs, ofstream* wout, uint k_len, uint min_seg_len, float count_threshold, const string &contig_name, uint32_t contig_idx)
 {
 	#pragma omp critical
 	{	
@@ -30,56 +32,69 @@ void createSegments(
 		uint kCount;
 		uint gap_len = k_len;
 		uint first_check=1;
-		uint coverage_depth = roundCount(static_cast<float>(k_reads) / k_assembly);
+		
 		
 		// Initialising variables
-		currentContig = Contigs->at(0).contigName;
+		//currentContig = Contigs->at(0).contigName;
+		currentContig = contig_name;
 		segStartBase = Contigs->at(0).start;
-		segEndBase = Contigs->at(0).end;
+	//	segEndBase = Contigs->at(0).end;
+		segEndBase = Contigs->at(0).start + k_len;
 		kCount = 1;
-		wMedian = Contigs->at(0).numRepeats/coverage_depth;
+		
+		//wMedian = Contigs->at(0).numRepeats/coverage_depth;
+		wMedian = Contigs->at(0).numRepeats * 1.0f / coverage_depth;
 
 		SEGMENTINFO *valSegment= new SEGMENTINFO();
 
 		// Iterating through kmers
-		for (uint i = 1; i <= Contigs->size(); i++)
+		for (uint i = 1; i < Contigs->size(); i++)
 		{	
-			if (i< Contigs->size()-1)
+			if (i< Contigs->size())
 			{	
 
-				if(copyNumberInsideThreshold(Contigs->at(i).numRepeats / coverage_depth, wMedian/kCount, count_threshold) && 
-					(Contigs->at(i).end-segEndBase <= gap_len)
+				//if(copyNumberInsideThreshold(Contigs->at(i).numRepeats / coverage_depth, wMedian/kCount, count_threshold) && 
+				if(copyNumberInsideThreshold(Contigs->at(i).numRepeats * 1.0f / coverage_depth, wMedian/kCount, count_threshold) &&
+					//(Contigs->at(i).end-segEndBase <= gap_len)
+					(Contigs->at(i).start + k_len - segEndBase <= gap_len)
 				) // Inside the threshold
 				{		
 						currentBase = Contigs->at(i).start;
-						segEndBase = Contigs->at(i).end;
-						
+						//segEndBase = Contigs->at(i).end;
+						segEndBase = Contigs->at(i).start + k_len;
+												 	 										 			
 						wMedian = wMedian + (Contigs->at(i).numRepeats * 1.0 / coverage_depth * 1.0);
 						kCount = kCount + 1;
 				}
 				else // Outside the threshold or gap too big 
 				{
 					first_check=0;
-					if (Contigs->at(i).start < segEndBase && Contigs->at(i).contigName.compare(Contigs->at(i).contigName) == 0 )
+					//if (Contigs->at(i).start < segEndBase && Contigs->at(i).contigName.compare(currentContig) == 0 )
+					if (Contigs->at(i).start < segEndBase)
 					{
-						if( (Contigs->at(i+1).start - 2) > segStartBase){
-							valSegment->push_back(SegmentInfo(currentContig, segStartBase, segEndBase-1 , wMedian/kCount));
-							*wout<< currentContig << "\t" << segStartBase << "\t" << segEndBase -1 << "\t" << roundCount(wMedian/kCount) << endl;
+						if(i + 1 < Contigs->size() && (Contigs->at(i+1).start - 2) > segStartBase){
+							//valSegment->push_back(SegmentInfo(currentContig, segStartBase, segEndBase , wMedian/kCount));
+							valSegment->push_back(SegmentInfo(contig_idx, segStartBase, segEndBase , wMedian/kCount));
+							*wout<< currentContig << "\t" << segStartBase << "\t" << segEndBase << "\t" << roundCount(wMedian/kCount) << endl;
 							segStartBase = segEndBase;
 						}											
 					}
 					else
 					{
 						if(segEndBase>segStartBase){
-							valSegment->push_back(SegmentInfo(currentContig, segStartBase, segEndBase-1, wMedian/kCount));
-							*wout<< currentContig << "\t" << segStartBase << "\t" << segEndBase -1 << "\t" << roundCount(wMedian/kCount) << endl;
-							segStartBase = Contigs->at(i+1).start;
+						//	valSegment->push_back(SegmentInfo(currentContig, segStartBase, segEndBase, wMedian/kCount));
+							valSegment->push_back(SegmentInfo(contig_idx, segStartBase, segEndBase, wMedian/kCount));
+							*wout<< currentContig << "\t" << segStartBase << "\t" << segEndBase << "\t" << roundCount(wMedian/kCount) << endl;
+							if (i + 1 < Contigs->size()) {
+								segStartBase = Contigs->at(i+1).start;
+							}
 						}
 					}
 
-					currentContig = Contigs->at(i).contigName;
+					
 					currentBase = Contigs->at(i).start;
-					segEndBase = Contigs->at(i).end;
+					//segEndBase = Contigs->at(i).end;
+					segEndBase = Contigs->at(i).start + k_len;
 					
 					wMedian = (Contigs->at(i).numRepeats * 1.0 / coverage_depth * 1.0);
 					kCount = 1;	
@@ -88,9 +103,10 @@ void createSegments(
 			}
 		} 	 
 
-		if(first_check==1){
-			valSegment->push_back(SegmentInfo(currentContig, segStartBase, segEndBase-1, wMedian/kCount));
-			*wout<< currentContig << "\t" << segStartBase << "\t" << segEndBase -1 << "\t" << roundCount(wMedian/kCount) << endl;
+		if(segEndBase > segStartBase){
+		//	valSegment->push_back(SegmentInfo(currentContig, segStartBase, segEndBase, wMedian/kCount));
+			valSegment->push_back(SegmentInfo(contig_idx, segStartBase, segEndBase, wMedian/kCount));
+			*wout<< currentContig << "\t" << segStartBase << "\t" << segEndBase << "\t" << roundCount(wMedian/kCount) << endl;
 		}
 		segTable->push_back(valSegment);
 	}
@@ -98,46 +114,28 @@ void createSegments(
 
 
 
+// Recursive median filter: each median is written back before the next window
+// is taken, so repeat values carry forward and fill gaps between shared k-mers.
 void noiseFilter(CONTIGLIST *contigs, uint windowSize)
 {
-	uint wIndex;
-	uint cSize = contigs->size();
-	uint slidingWindow[windowSize];
-	
-	for (uint i = 0; i < cSize; i++)
-	{
-		wIndex = 0;
-		for (uint j = 0; j <= windowSize; j++)
-		{
-			if (i + j < cSize)
-			{
-				slidingWindow[j] = contigs->at(i + j).numRepeats;
-				wIndex++;
-			}
-		}
+	uint c_size = contigs->size();
+	if (windowSize == 0 || c_size < windowSize)
+		return;
 
-		/*Here we take two parameters, the beginning of the
-		array and the length n up to which we want the array to
-		be sorted*/
-		if (wIndex == windowSize )
-		{
-			sort(slidingWindow, slidingWindow + windowSize);
-			// Find median of sliding window
-			uint median = slidingWindow[(windowSize / 2)];
-	
-			// Assign median value of window to mid index
-			contigs->at(i + (windowSize / 2)).numRepeats = median;
-		}
+	vector<uint> window(windowSize);
+	for (uint i = 0; i + windowSize <= c_size; i++) {
+		for (uint j = 0; j < windowSize; j++)
+			window[j] = contigs->at(i + j).numRepeats;    // current (already filtered) values
+		sort(window.begin(), window.end());
+		contigs->at(i + windowSize / 2).numRepeats = window[windowSize / 2];
 	}
-	return;
 }
-
 
 
 
 int query(const std::string& seq, const std::vector<std::string>& seeds, const btllib::CountingBloomFilter16 *cbf)
 {
-	int repeats[seeds.size()];
+  std::vector<int> repeats(seeds.size(), 0);
 	btllib::SeedNtHash h(seq, seeds, cbf->get_hash_num(), seeds[0].size());
 
 		while (h.roll()) {
@@ -154,11 +152,9 @@ int query(const std::string& seq, const std::vector<std::string>& seeds, const b
 
 
 
-
-
 void checkRepeats(
 	SEQLIST *assembly, CBF *cbf, uint kMerSize, string seed1, 
-	long double genomeSize, uint windowSize, string outfile_path, uint min_seg_len, uint count_threshold)
+	long double genomeSize, uint windowSize, string outfile_path, uint min_seg_len, float count_threshold)
 {	
 	// Variables for reading sequences
 	string name = "";
@@ -170,9 +166,16 @@ void checkRepeats(
 	uint num_elements = assembly->size();
 	uint idx;
 	std::vector<std::string> seeds = {seed1};
-
+	
+	// contig names, stored once; segments only keep the contig's index
+	contig_names.resize(num_elements);
+	
+	for (uint i = 0; i < num_elements; i++){
+		contig_names[i] = assembly->at(i).name.substr(1);
+	}
+		 
 	ofstream wout(outfile_path);
-	wout << "# k: " << kMerSize<< " coverage depth: " << roundCount(static_cast<float>(k_reads) / k_assembly) << " seg_min: " << min_seg_len << " gap_len: " << kMerSize<< " count_threshold: " << count_threshold << endl;
+		wout << "# k: " << kMerSize<< " coverage depth: " << coverage_depth << " seg_min: " << min_seg_len << " gap_len: " << kMerSize<< " count_threshold: " << count_threshold << endl;
 
 
 	#pragma omp parallel for shared(assembly, cbf, windowSize, outfile_path, kMerSize, min_seg_len, count_threshold) private (idx, repeats, temp, start, end)
@@ -181,6 +184,7 @@ void checkRepeats(
 		CONTIGLIST *contigs = new CONTIGLIST();
 		if (assembly->at(idx).data.size() >= kMerSize)
 		{
+		 contigs->reserve(assembly->at(idx).data.size() - kMerSize + 1);
 			for (uint j = 0; j <= assembly->at(idx).data.size() - kMerSize; j++)
 			{
 				temp = assembly->at(idx).data.substr(j, kMerSize);
@@ -189,7 +193,8 @@ void checkRepeats(
 				{
 					start = j;
 					end = start + kMerSize;
-					contigs->push_back(ContigRepeatInfo(assembly->at(idx).name.substr(1, assembly->at(idx).name.size()), start, end, repeats));
+				//	contigs->push_back(ContigRepeatInfo(assembly->at(idx).name.substr(1, assembly->at(idx).name.size()), start, end, repeats));
+					contigs->push_back({static_cast<uint32_t>(start), static_cast<uint32_t>(repeats)});
 				}
 			}
 
@@ -198,7 +203,8 @@ void checkRepeats(
 				// First filter out the noise in the contig
 				noiseFilter(contigs, windowSize);
 				// Create Segments in the contig
-				createSegments(contigs, &wout, kMerSize, min_seg_len, count_threshold);
+				//	createSegments(contigs, &wout, kMerSize, min_seg_len, count_threshold);
+				createSegments(contigs, &wout, kMerSize, min_seg_len, count_threshold, contig_names[idx], idx);
 			}
 			
 		} 
@@ -211,3 +217,5 @@ void checkRepeats(
 	return;
 
 }
+
+

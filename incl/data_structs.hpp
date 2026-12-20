@@ -22,6 +22,11 @@
 #include <boost/accumulators/statistics/median.hpp>
 
 #include <chrono>
+#include <vector>
+#include <sstream>
+#include <fstream>
+#include <algorithm>
+#include <iomanip>
 
 
 using namespace std;
@@ -43,7 +48,11 @@ class Config{
         double fpr = 0.01;
         uint window_size = 5;
         uint seg_len = 500;
-        uint count_threshold = 1;
+        //uint count_threshold = 1;
+				float count_threshold = 0.5f;  // after
+        int threads = omp_get_max_threads();  // default: all available
+        float coverage = 0.0f;                // -cov: read depth; 0 = estimate it from the data
+
 
 
         Config()
@@ -72,6 +81,7 @@ class Config{
             cout << "\t\t[i]:" << window_size << endl;
             cout << "\t\t[i]:" << seg_len << endl;
             cout << "\t\t[i]:" << count_threshold << endl;
+            cout << "\t\t[i]: coverage: " << (coverage > 0.0f ? to_string(coverage) : string("estimate")) << endl;
             cout << "\t\t[i]: //////////////////////" << endl;
         }
 };
@@ -131,6 +141,8 @@ class ContigInfo{
         };
 };
 
+
+/*
 class ContigRepeatInfo{
     
     public:
@@ -164,7 +176,19 @@ class ContigRepeatInfo{
         };
 };
 
+*/
 
+
+// One k-mer of a contig: its start position and its read count. The end is
+// always start + k, and the contig name is stored once per contig (contig_names),
+// so memory per k-mer is 8 bytes whatever the length of the contig names.
+struct KmerCount {
+    uint32_t start;
+    uint32_t numRepeats;
+};
+
+
+/*
 class SegmentInfo {
     public:
     
@@ -184,7 +208,27 @@ class SegmentInfo {
         };
     
 };
-    
+*/
+ 
+class SegmentInfo {
+    public:
+        uint32_t contig_idx;                   // index of the contig in the assembly (name in contig_names)
+        uint start, end;
+        float count;
+
+        SegmentInfo() { return; };
+
+        SegmentInfo(uint32_t c_idx, uint s, uint e, float c)
+        {
+            this->contig_idx = c_idx;
+            this->start = s;
+            this->end = e;
+            this->count = c;
+            return;
+        };
+};  
+	 
+	  
     
 class WindowInfo {
     
@@ -211,26 +255,12 @@ class WindowInfo {
 
 
 
-//The function used to get the assembly results in paper
+
 inline float roundCount(float count)
 {
-    float intPart = floor(count);
-    float diff = count - intPart;
-
-    if (count < 0.25){
-        return 0.0f;
-    }
-    else if (count >= 0.25 && count < 0.65){
-        return 0.5f;
-    }
-    else {
-        if (diff <= 0.64f){
-            return intPart;
-        }
-        else {
-            return intPart + 1.0f;
-        }
-    }
+    if (count < 0.25f) return 0.0f;     // essentially absent
+    if (count < 0.75f) return 0.5f;     // half copy
+    return std::round(count);           // normal rounding: 2.5 -> 3, 2.49 -> 2
 };
 
 
@@ -239,9 +269,12 @@ typedef boost::container::stable_vector<Sequence> SEQLIST;
 typedef boost::container::stable_vector<uint> REPLIST;
 typedef btllib::SeedBloomFilter SBF;
 typedef btllib::CountingBloomFilter16 CBF;
-typedef boost::container::stable_vector<ContigRepeatInfo> CONTIGLIST;
+typedef btllib::CountingBloomFilter8 ACBF;     // assembly k-mer counts (only need 1 vs more than 1)
+//typedef boost::container::stable_vector<ContigRepeatInfo> CONTIGLIST;
+typedef std::vector<KmerCount> CONTIGLIST;
 typedef boost::container::stable_vector<ContigInfo> CONTIGTABLE;
-typedef boost::container::stable_vector<SegmentInfo> SEGMENTINFO;
+//typedef boost::container::stable_vector<SegmentInfo> SEGMENTINFO;
+typedef std::vector<SegmentInfo> SEGMENTINFO;
 typedef boost::container::stable_vector<WindowInfo> WINDOWINFO;
 typedef boost::container::stable_vector< SEGMENTINFO* > SEGMENTTABLE;
 
@@ -250,4 +283,8 @@ typedef boost::container::stable_vector< SEGMENTINFO* > SEGMENTTABLE;
 
 inline ulong k_assembly=0;
 inline ulong k_reads=0;
+inline float coverage_depth = 1.0f;    // read depth used for every copy number (set once in main)
 inline SEGMENTTABLE* segTable = new SEGMENTTABLE();
+inline vector<string> contig_names;            // contig names, stored once (index = assembly order)
+
+

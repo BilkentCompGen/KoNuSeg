@@ -19,17 +19,19 @@ CBF *loadReads(
 	if (optHashFunctions < 1) optHashFunctions = 1;
 
 	cout << "\t\t\t[i] >----------------------------------------" << endl;
-	cout << "\t\t\t[i] >CBF Size:    " << cbfSize <<  " bits" << endl;
+	cout << "\t\t\t[i] >CBF Size:    " << cbfSize <<  " counters" << endl;
 
 	// Calculate GB for printing: CBF uses 1 byte per slot
-	cout << "\t\t\t[i] >CBF Memory:   " << std::fixed << std::setprecision(4) 
-		<< (double)cbfSize / (1024.0 * 1024.0 * 1024.0) << " GB" << endl;
+	cout << "\t\t\t[i] >CBF Memory:   " << std::fixed << std::setprecision(4) << (double)cbfSize * sizeof(uint16_t) / (1024.0 * 1024.0 * 1024.0) << " GB" << endl;   // 2 bytes per counter
 
 	cout << "\t\t\t[i] >Optimal Hash Functions: " << optHashFunctions << endl;
 	cout << "\t\t\t[i] >----------------------------------------" << endl;
 
 	// Initialize the CBF with the optimized values
-	CBF* cbf = new CBF(cbfSize, optHashFunctions);
+	
+	//CBF* cbf = new CBF(cbfSize, optHashFunctions);
+	
+	CBF* cbf = new CBF(cbfSize * sizeof(uint16_t), optHashFunctions);   // counters -> bytes
 
 	ifstream reads(readsFile);
 
@@ -72,7 +74,8 @@ CBF *loadReads(
 	cout <<"\t\t\t[i] >----------------------------------------" << endl;
 	cout <<"\t\t\t[i] >K-MERS IN BLOOM FILTER: " << k_assembly << endl;
 	cout <<"\t\t\t[i] >K-MERS IN COUNTING BLOOM FILTER: " << k_reads << endl;
-	cout <<"\t\t\t[i] >BLOOM FITLER COVERAGE DEPTH: " << round(static_cast<float>(k_reads) / k_assembly) << endl;
+	// not rounded; too high when the assembly has collapsed repeats, so no longer used as the depth
+	cout <<"\t\t\t[i] >READ/ASSEMBLY K-MER RATIO: " << static_cast<float>(k_reads) / k_assembly << endl;
 	cout <<"\t\t\t[i] >----------------------------------------" << endl;
 
 	return cbf;
@@ -116,5 +119,112 @@ void populate(const std::string& seq, const std::vector<std::string>& seeds, btl
 			cbf->insert(hashes.get());
 		}
 	}
+}
+
+
+
+// Estimate the read depth as the read count of k-mers that occur exactly once
+// in the assembly. In single-copy sequence, read count = depth, so collapsed
+// repeats (many read copies, one assembly copy) cannot push the estimate up.
+//   pass 1: count every assembly k-mer in a small counting Bloom filter
+//   pass 2: for k-mers seen once in the assembly, histogram their read counts
+//   depth  = median, refined by the mean of counts between 0.5x and 1.5x the median
+float estimateCoverage(SEQLIST *assembly, CBF *cbf, string seed1, uint kMerSize, double fpr)
+{
+	std::vector<std::string> seeds = {seed1};
+	unsigned hash_num = cbf->get_hash_num();        // same hashes as the read CBF
+	ulong n_kmers = k_assembly > 0 ? k_assembly : 1;
+	long n_seq = assembly->size();
+
+	double acbf_fpr = 0.1;
+	size_t acbf_size = static_cast<size_t>((-1) * (n_kmers * log(acbf_fpr)) / (log(2) * log(2)));
+	ACBF *acbf = new ACBF(acbf_size, hash_num);     // 1 byte per counter
+
+	cout << "\t\t\t[i] >----------------------------------------" << endl;
+	cout << "\t\t\t[i] >Estimating coverage depth from k-mers that occur once in the assembly" << endl;
+	cout << "\t\t\t[i] >Assembly CBF memory: " << std::fixed << std::setprecision(4)
+	     << (double)acbf_size / (1024.0 * 1024.0 * 1024.0) << " GB" << endl;
+
+	// pass 1: count every k-mer of the assembly
+	#pragma omp parallel for schedule(dynamic)
+	for (long idx = 0; idx < n_seq; idx++) {
+		const string &seq = assembly->at(idx).data;
+		if (seq.size() < kMerSize)
+			continue;
+		btllib::SeedNtHash h(seq, seeds, hash_num, kMerSize);
+		while (h.roll())
+			acbf->insert(h.hashes());
+	}
+
+	cout << "\t\t\t[i] >Assembly CBF size: " << acbf_size << " counters, " << hash_num << " hash functions" << endl;
+	cout << "\t\t\t[i] >Assembly CBF occupancy: " << acbf->get_occupancy() << endl;
+	cout << "\t\t\t[i] >Assembly CBF false positive rate: " << acbf->get_fpr() << endl;
+
+	// pass 2: histogram of read counts for k-mers seen once in the assembly
+	const unsigned max_count = 65535;
+	std::vector<ulong> hist(max_count + 1, 0);
+	#pragma omp parallel
+	{
+		std::vector<ulong> local_hist(max_count + 1, 0);
+		#pragma omp for schedule(dynamic)
+		for (long idx = 0; idx < n_seq; idx++) {
+			const string &seq = assembly->at(idx).data;
+			if (seq.size() < kMerSize)
+				continue;
+			btllib::SeedNtHash h(seq, seeds, hash_num, kMerSize);
+			while (h.roll()) {
+				if (acbf->contains(h.hashes()) != 1)
+					continue;
+				unsigned count = cbf->contains(h.hashes());
+				if (count > 0)                       // same as checkRepeats: count 0 is skipped
+					local_hist[count]++;
+			}
+		}
+		#pragma omp critical
+		for (unsigned c = 0; c <= max_count; c++)
+			hist[c] += local_hist[c];
+	}
+	delete acbf;
+
+	ulong total = 0;
+	for (unsigned c = 0; c <= max_count; c++)
+		total += hist[c];
+
+	float coverage;
+	if (total == 0) {
+		coverage = static_cast<float>(k_reads) / n_kmers;
+		cerr << "Warning: no k-mer occurs exactly once in the assembly; using the read/assembly "
+		     << "k-mer ratio (" << coverage << ") as coverage depth. Consider setting -cov." << endl;
+	} else {
+		// median
+		ulong half = (total + 1) / 2;
+		ulong run = 0;
+		unsigned median = 1;
+		for (unsigned c = 0; c <= max_count; c++) {
+			run += hist[c];
+			if (run >= half) {
+				median = c;
+				break;
+			}
+		}
+		// refine: mean of counts between 0.5x and 1.5x the median (fractional depth)
+		unsigned lo = (median + 1) / 2;
+		unsigned hi = median + median / 2;
+		if (hi > max_count)
+			hi = max_count;
+		double sum = 0.0, n = 0.0;
+		for (unsigned c = lo; c <= hi; c++) {
+			sum += (double)c * hist[c];
+			n += hist[c];
+		}
+		coverage = n > 0 ? (float)(sum / n) : (float)median;
+		cout << "\t\t\t[i] >Single-copy k-mers used: " << total << endl;
+		cout << "\t\t\t[i] >Median read count: " << median << endl;
+	}
+	if (coverage <= 0.0f)
+		coverage = 1.0f;                                 // avoid dividing by zero later
+	cout << "\t\t\t[i] >Estimated coverage depth: " << coverage << endl;
+	cout << "\t\t\t[i] >----------------------------------------" << endl;
+	return coverage;
 }
 

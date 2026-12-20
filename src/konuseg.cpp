@@ -18,14 +18,85 @@ Config* parseCommandLine(int argc, char **argv) {
         else if (arg == "-fpr" && i + 1 < argc) config->fpr = stod(argv[++i]);
         else if (arg == "-w" && i + 1 < argc) config->window_size = stoi(argv[++i]);
         else if (arg == "-minseg" && i + 1 < argc) config->seg_len = stoi(argv[++i]);
-        else if (arg == "-c_thresh" && i + 1 < argc) config->count_threshold = stoi(argv[++i]);
-        else if (arg == "-knum" && i + 1 < argc) config->k_num = stoi(argv[++i]);
-        else if (arg == "-anum" && i + 1 < argc) config->a_num = stoi(argv[++i]);
+        else if (arg == "-c_thresh" && i + 1 < argc) config->count_threshold = stof(argv[++i]);
+        else if (arg == "-knum" && i + 1 < argc) config->k_num = stoul(argv[++i]);
+        else if (arg == "-anum" && i + 1 < argc) config->a_num = stoul(argv[++i]);
+				else if (arg == "-t"    && i + 1 < argc) config->threads = stoi(argv[++i]);
+	      else if (arg == "-cov"  && i + 1 < argc) config->coverage = stof(argv[++i]);
     }
 
     // Force user to give the file paths
     if (config->infile_fastq.empty() || config->infile_fasta.empty() || config->outfile_bed.empty()) {
         cerr << "Error: You must provide -fq (fastq), -fa (fasta), and -o (bed) arguments." << endl;
+        delete config;
+        return nullptr;
+    }
+
+	// Force seed length to match k-mer length
+    if (config->seed1.size() != config->k_len) {
+        cerr << "Error: Spaced seed length (" << config->seed1.size()
+             << ") must match k-mer length -k (" << config->k_len << ")." << endl;
+        cerr << "       Please provide a spaced seed of length " << config->k_len
+             << " using -s <seed>." << endl;
+        delete config;
+        return nullptr;
+    }
+
+	 // Genome size must be positive
+    if (config->genome_size <= 0) {
+        cerr << "Error: Genome size -g (" << config->genome_size << ") must be > 0." << endl;
+        delete config;
+        return nullptr;
+    }
+
+
+
+    // k-mer length must be positive and smaller than genome size
+    if (config->k_len == 0) {
+        cerr << "Error: k-mer length -k must be > 0." << endl;
+        delete config;
+        return nullptr;
+    }
+    if ((long long)config->k_len >= config->genome_size) {
+        cerr << "Error: k-mer length -k (" << config->k_len
+             << ") must be smaller than genome size -g (" << config->genome_size << ")." << endl;
+        delete config;
+        return nullptr;
+    }
+
+    // FPR must be between 0 and 1
+    if (config->fpr <= 0.0 || config->fpr >= 1.0) {
+        cerr << "Error: False positive rate -fpr (" << config->fpr
+             << ") must be between 0 and 1 (exclusive)." << endl;
+        delete config;
+        return nullptr;
+    }
+
+    // Window size must be positive
+    if (config->window_size == 0) {
+        cerr << "Error: Window size -w must be > 0." << endl;
+        delete config;
+        return nullptr;
+    }
+    
+    // Count threshold must be positive
+    if (config->count_threshold <= 0.0f) {
+	    cerr << "Error: -c_thresh must be > 0." << endl;
+	    delete config;
+	    return nullptr;
+		}
+		 
+   // Coverage cannot be negative (0 = estimate it)
+    if (config->coverage < 0.0f) {
+        cerr << "Error: -cov must be > 0 (or leave it out to estimate the depth)." << endl;
+        delete config;
+        return nullptr;
+    }
+
+    // Minimum segment length must be greater than k-mer length
+    if (config->seg_len <= config->k_len) {
+        cerr << "Error: Minimum segment length -minseg (" << config->seg_len
+             << ") must be greater than k-mer length -k (" << config->k_len << ")." << endl;
         delete config;
         return nullptr;
     }
@@ -47,9 +118,11 @@ void printUsage(const char* programName) {
          << "  -fpr              False positive rate (default: 0.01)\n"
          << "  -w                Filtering window size (default: 5)\n"
          << "  -minseg           Minimum segment length for the merging (default:500)\n"
-         << "  -c_thresh         Count threshold for the merging (default:1)\n"
+         << "  -c_thresh         CPN difference that starts a new segment, can be fractional (default: 0.5)\n"
          << "  -anum             Distinct number of kmers in assembly/reference (default: 1500000000)\n" 
-         << "  -knum             Distinct number of kmers in reads (default: 1500000000)\n";
+         << "  -knum             Distinct number of kmers in reads (default: 1500000000)\n"
+		 		 << "  -t                Number of threads (default: all available)\n"
+         << "  -cov              Read k-mer coverage depth (default: estimated from k-mers that occur once in the assembly)\n";
 }
 
 
@@ -72,6 +145,9 @@ int main(int argc, char **argv)
     Config *config_file = parseCommandLine(argc, argv);
     if (config_file == nullptr) return -1;
 
+	omp_set_num_threads(config_file->threads);
+    cout << "\t\t[i] > Using " << config_file->threads << " threads." << endl;
+
     config_file->printConfig();
 
 	end = std::chrono::steady_clock::now();
@@ -90,7 +166,7 @@ int main(int argc, char **argv)
 
 	//////////////////////////////////////////////////////////////////Populate Bloom Filter////////////////////////////////////////////////
 	start = std::chrono::steady_clock::now();
-	cout << "\t\t[i] > Loading reads from: " << config_file->infile_fastq << endl;
+		cout << "\t\t[i] > Using assembly k-mers from: " << config_file->infile_fasta << endl;
 	cout << "\t\t[i] > Populating Seed Bloom Filter..." << endl;
 	SBF *sbf = populateBF(assembly, config_file->seed1, config_file->a_num, config_file->fpr, config_file->k_len);
 	end = std::chrono::steady_clock::now();
@@ -106,6 +182,20 @@ int main(int argc, char **argv)
 	end = std::chrono::steady_clock::now();
 	elapsed_seconds = end - start;
 	std::cout << "\t\t[i] > Wall-clock elapsed time: " << elapsed_seconds.count() << "s" << endl;
+    delete sbf;
+	///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+		////////////////////////////////////////////////////////////////Coverage Depth/////////////////////////////////////////////////////////
+	start = std::chrono::steady_clock::now();
+	if (config_file->coverage > 0.0f) {
+		coverage_depth = config_file->coverage;
+		cout << "\t\t[i] > Using coverage depth from -cov: " << coverage_depth << endl;
+	} else {
+		cout << "\t\t[i] > Estimating coverage depth..." << endl;
+		coverage_depth = estimateCoverage(assembly, cbf, config_file->seed1, config_file->k_len, config_file->fpr);
+	}
+	end = std::chrono::steady_clock::now();
+	elapsed_seconds = end - start;
+	std::cout << "\t\t[i] > Wall-clock elapsed time: " << elapsed_seconds.count() << "s" << endl;
 	///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	////////////////////////////////////////////////////////////////Querying Repeats////////////////////////////////////////////////////////
@@ -115,7 +205,8 @@ int main(int argc, char **argv)
 	end = std::chrono::steady_clock::now();
 	elapsed_seconds = end - start;
 	std::cout << "\t\t[i] > Wall-clock elapsed time: " << elapsed_seconds.count() << "s" << endl;
-	delete sbf;
+    delete cbf;
+    delete assembly;
 	///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	///////////////////////////////////////////////////////////////Merging Segments////////////////////////////////////////////////////////	
@@ -127,8 +218,6 @@ int main(int argc, char **argv)
 	std::cout << "\t\t[i] > Wall-clock elapsed time: " << elapsed_seconds.count() << "s" << endl;
 	///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-	delete cbf;
-	delete assembly;
 	delete config_file;
 	delete segTable;
 
