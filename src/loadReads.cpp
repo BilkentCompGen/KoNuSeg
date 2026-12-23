@@ -121,7 +121,67 @@ void populate(const std::string& seq, const std::vector<std::string>& seeds, btl
 	}
 }
 
+// Count every assembly k-mer in the assembly counting filter (exactly as before),
+// record for each k-mer position whether its k-mer occurs once (1 bit per position),
+// then free the filter. Runs before the reads are loaded, so the filter is never in
+// memory together with the read CBF. 
+void markSingleCopy(SEQLIST *assembly, string seed1, uint kMerSize, unsigned hash_num)
+{
+	std::vector<std::string> seeds = {seed1};
+	ulong n_kmers = k_assembly > 0 ? k_assembly : 1;
+	long n_seq = assembly->size();
 
+	double acbf_fpr = 0.1;
+	size_t acbf_size = static_cast<size_t>((-1) * (n_kmers * log(acbf_fpr)) / (log(2) * log(2)));
+	ACBF *acbf = new ACBF(acbf_size, hash_num);     // 1 byte per counter
+
+	cout << "\t\t\t[i] >----------------------------------------" << endl;
+	cout << "\t\t\t[i] >Assembly CBF memory: " << std::fixed << std::setprecision(4)
+	     << (double)acbf_size / (1024.0 * 1024.0 * 1024.0) << " GB" << endl;
+
+	// pass 1: count every k-mer of the assembly
+	#pragma omp parallel for schedule(dynamic)
+	for (long idx = 0; idx < n_seq; idx++) {
+		const string &seq = assembly->at(idx).data;
+		if (seq.size() < kMerSize)
+			continue;
+		btllib::SeedNtHash h(seq, seeds, hash_num, kMerSize);
+		while (h.roll())
+			acbf->insert(h.hashes());
+	}
+	cout << "\t\t\t[i] >Assembly CBF size: " << acbf_size << " counters, " << hash_num << " hash functions" << endl;
+	cout << "\t\t\t[i] >Assembly CBF occupancy: " << acbf->get_occupancy() << endl;
+	cout << "\t\t\t[i] >Assembly CBF false positive rate: " << acbf->get_fpr() << endl;
+
+	// where each contig's flags start (multiple of 64: no two contigs share a word)
+	single_copy_offset.assign(n_seq + 1, 0);
+	for (long idx = 0; idx < n_seq; idx++) {
+		ulong len = assembly->at(idx).data.size();
+		ulong n_pos = len >= kMerSize ? len - kMerSize + 1 : 0;
+		single_copy_offset[idx + 1] = single_copy_offset[idx] + ((n_pos + 63) / 64) * 64;
+	}
+	single_copy_bits.assign(single_copy_offset[n_seq] / 64, 0);
+
+	// pass 2: flag every position whose k-mer occurs exactly once in the assembly
+	#pragma omp parallel for schedule(dynamic)
+	for (long idx = 0; idx < n_seq; idx++) {
+		const string &seq = assembly->at(idx).data;
+		if (seq.size() < kMerSize)
+			continue;
+		btllib::SeedNtHash h(seq, seeds, hash_num, kMerSize);
+		while (h.roll()) {
+			if (acbf->contains(h.hashes()) == 1) {
+				ulong bit = single_copy_offset[idx] + h.get_pos();
+				single_copy_bits[bit / 64] |= (1ULL << (bit % 64));
+			}
+		}
+	}
+	delete acbf;                                     // freed before the read CBF exists
+
+	cout << "\t\t\t[i] >Single-copy flags memory: "
+	     << (double)single_copy_bits.size() * 8 / (1024.0 * 1024.0 * 1024.0) << " GB" << endl;
+	cout << "\t\t\t[i] >----------------------------------------" << endl;
+}
 
 // Estimate the read depth as the read count of k-mers that occur exactly once
 // in the assembly. In single-copy sequence, read count = depth, so collapsed
@@ -136,29 +196,8 @@ float estimateCoverage(SEQLIST *assembly, CBF *cbf, string seed1, uint kMerSize,
 	ulong n_kmers = k_assembly > 0 ? k_assembly : 1;
 	long n_seq = assembly->size();
 
-	double acbf_fpr = 0.1;
-	size_t acbf_size = static_cast<size_t>((-1) * (n_kmers * log(acbf_fpr)) / (log(2) * log(2)));
-	ACBF *acbf = new ACBF(acbf_size, hash_num);     // 1 byte per counter
-
 	cout << "\t\t\t[i] >----------------------------------------" << endl;
 	cout << "\t\t\t[i] >Estimating coverage depth from k-mers that occur once in the assembly" << endl;
-	cout << "\t\t\t[i] >Assembly CBF memory: " << std::fixed << std::setprecision(4)
-	     << (double)acbf_size / (1024.0 * 1024.0 * 1024.0) << " GB" << endl;
-
-	// pass 1: count every k-mer of the assembly
-	#pragma omp parallel for schedule(dynamic)
-	for (long idx = 0; idx < n_seq; idx++) {
-		const string &seq = assembly->at(idx).data;
-		if (seq.size() < kMerSize)
-			continue;
-		btllib::SeedNtHash h(seq, seeds, hash_num, kMerSize);
-		while (h.roll())
-			acbf->insert(h.hashes());
-	}
-
-	cout << "\t\t\t[i] >Assembly CBF size: " << acbf_size << " counters, " << hash_num << " hash functions" << endl;
-	cout << "\t\t\t[i] >Assembly CBF occupancy: " << acbf->get_occupancy() << endl;
-	cout << "\t\t\t[i] >Assembly CBF false positive rate: " << acbf->get_fpr() << endl;
 
 	// pass 2: histogram of read counts for k-mers seen once in the assembly
 	const unsigned max_count = 65535;
@@ -173,7 +212,8 @@ float estimateCoverage(SEQLIST *assembly, CBF *cbf, string seed1, uint kMerSize,
 				continue;
 			btllib::SeedNtHash h(seq, seeds, hash_num, kMerSize);
 			while (h.roll()) {
-				if (acbf->contains(h.hashes()) != 1)
+			    ulong bit = single_copy_offset[idx] + h.get_pos();
+			    if (!((single_copy_bits[bit / 64] >> (bit % 64)) & 1ULL))
 					continue;
 				unsigned count = cbf->contains(h.hashes());
 				if (count > 0)                       // same as checkRepeats: count 0 is skipped
@@ -184,7 +224,9 @@ float estimateCoverage(SEQLIST *assembly, CBF *cbf, string seed1, uint kMerSize,
 		for (unsigned c = 0; c <= max_count; c++)
 			hist[c] += local_hist[c];
 	}
-	delete acbf;
+	
+	vector<uint64_t>().swap(single_copy_bits);      // free the single-copy flags
+	vector<uint64_t>().swap(single_copy_offset);
 
 	ulong total = 0;
 	for (unsigned c = 0; c <= max_count; c++)

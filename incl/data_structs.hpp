@@ -287,4 +287,7 @@ inline float coverage_depth = 1.0f;    // read depth used for every copy number 
 inline SEGMENTTABLE* segTable = new SEGMENTTABLE();
 inline vector<string> contig_names;            // contig names, stored once (index = assembly order)
 
-
+// 1 bit per assembly k-mer position: set when the k-mer occurs once in the assembly.
+// Filled before the reads are loaded, so the assembly counting filter can be freed early.
+inline vector<uint64_t> single_copy_bits;
+inline vector<uint64_t> single_copy_offset;    // first bit of each contig (a multiple of 64)

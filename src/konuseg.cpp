@@ -173,7 +173,23 @@ int main(int argc, char **argv)
 	elapsed_seconds = end - start;
 	std::cout << "\t\t[i] > Wall-clock elapsed time: " << elapsed_seconds.count() << "s" << endl;
 	///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
+    ////////////////////////////////////////////////////////////////Single-copy assembly k-mers////////////////////////////////////////////
+	// Only needed to estimate the depth. Done before the reads are loaded, so the
+	// assembly counting filter is freed before the read CBF is built.
+	if (config_file->coverage <= 0.0f) {
+		start = std::chrono::steady_clock::now();
+		cout << "\t\t[i] > Marking assembly k-mers that occur once..." << endl;
+		// same number of hash functions as the read CBF (same formula as in loadReads)
+		size_t cbf_size = static_cast<size_t>((-1) * (config_file->k_num * log(config_file->fpr)) / (log(2) * log(2)));
+		unsigned hash_num = static_cast<unsigned>(round(((double)cbf_size / config_file->k_num) * log(2)));
+		if (hash_num < 1)
+			hash_num = 1;
+		markSingleCopy(assembly, config_file->seed1, config_file->k_len, hash_num);
+		end = std::chrono::steady_clock::now();
+		elapsed_seconds = end - start;
+		std::cout << "\t\t[i] > Wall-clock elapsed time: " << elapsed_seconds.count() << "s" << endl;
+	}
+	///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 	////////////////////////////////////////////////////////////////Populate Counting Bloom Filter/////////////////////////////////////////
 	start = std::chrono::steady_clock::now();
 	cout << "\t\t[i] > Loading reads from: " << config_file->infile_fastq << endl;
